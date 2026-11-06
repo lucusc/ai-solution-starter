@@ -1,28 +1,56 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
-
-name: ai-solution-starter
-metadata:
-    template: azd-init@1.17.2
+name: goa-aicoe-rpa-ef
+resourceGroup: ${AZURE_RESOURCE_GROUP}
+infra:
+  provider: bicep
+  path: infra
+  module: main
 hooks:
+  preup:
+    windows:
+      shell: pwsh
+      run: node ./infra/validate-azd-environment.cjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      dir: .
+    posix:
+      shell: sh
+      run: node ./infra/validate-azd-environment.cjs
+      dir: .
   preprovision:
     windows:
       shell: pwsh
-      run: ./scripts/auth_init.ps1
-      interactive: true
-      continueOnError: false
+      run: node ./infra/validate-azd-environment.cjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      dir: .
     posix:
       shell: sh
-      run: ./scripts/auth_init.sh;
-      interactive: true
-      continueOnError: false
-  postprovision:
+      run: node ./infra/validate-azd-environment.cjs
+      dir: .
+  predeploy:
     windows:
       shell: pwsh
-      run: ./scripts/auth_update.ps1;
-      interactive: true
-      continueOnError: false
+      run: throw 'Application content deployment is not supported by this infrastructure-only project. See infra/README.md.'
     posix:
       shell: sh
-      run: ./scripts/auth_update.sh;
-      interactive: true
-      continueOnError: false
+      run: |
+        printf '%s\n' 'Application content deployment is not supported by this infrastructure-only project. See infra/README.md.' >&2
+        exit 1
+  predown:
+    windows:
+      shell: pwsh
+      run: throw 'Infrastructure teardown is not permitted by this project.'
+    posix:
+      shell: sh
+      run: |
+        printf '%s\n' 'Infrastructure teardown is not permitted by this project.' >&2
+        exit 1
+  preinfradelete:
+    windows:
+      shell: pwsh
+      run: throw 'Infrastructure teardown is not permitted by this project.'
+    posix:
+      shell: sh
+      run: |
+        printf '%s\n' 'Infrastructure teardown is not permitted by this project.' >&2
+        exit 1
+workflows:
+  up:
+    steps:
+      - azd: provision

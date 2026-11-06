@@ -34,3 +34,11 @@ tests/sample-data/generated/*
 
 # Local sanitization workspace
 .source-staging/
+
+# Deployment zip files
+*.zip
+artifacts/
+.staging/
+infra/parameters/*.local.json
+.azure/
+infra/parameters/*.parameters.json

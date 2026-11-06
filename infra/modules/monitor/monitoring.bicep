@@ -1,62 +1,67 @@
-metadata description = 'Creates an Application Insights instance and a Log Analytics workspace.'
-param logAnalyticsName string
 param applicationInsightsName string
-param applicationInsightsDashboardName string = ''
-param location string = resourceGroup().location
-param tags object = {}
-@allowed(['Enabled', 'Disabled'])
-param publicNetworkAccess string = 'Enabled'
-param linkedStorageAccountId string = ''
+param location string
+param logAnalyticsWorkspaceName string
+param logRetentionDays int
+param privateLinkScopeName string
+param tags object
 
-module logAnalytics 'br/public:avm/res/operational-insights/workspace:0.7.0' = {
-  name: 'loganalytics'
-  params: {
-    name: logAnalyticsName
-    location: location
-    tags: tags
-    skuName: 'PerGB2018'
-    dataRetention: 30
-    publicNetworkAccessForIngestion: publicNetworkAccess
-    publicNetworkAccessForQuery: 'Enabled'
-    useResourcePermissions: true
-  }
-}
-
-module applicationInsights 'br/public:avm/res/insights/component:0.4.1' = {
-  name: 'applicationinsights'
-  params: {
-    name: applicationInsightsName
-    location: location
-    tags: tags
-    workspaceResourceId: logAnalytics.outputs.resourceId
-    publicNetworkAccessForIngestion: publicNetworkAccess
-    publicNetworkAccessForQuery: 'Enabled'
-  }
-}
-
-module applicationInsightsDashboard 'applicationinsights-dashboard.bicep' = if (!empty(applicationInsightsDashboardName)) {
-  name: 'application-insights-dashboard'
-  params: {
-    name: applicationInsightsDashboardName
-    location: location
-    applicationInsightsName: applicationInsights.name
-  }
-}
-
-resource linkedStorageAccount 'microsoft.insights/components/linkedStorageAccounts@2020-03-01-preview' = if (!empty(linkedStorageAccountId)) {
-  name: '${applicationInsightsName}/serviceprofiler'
+resource workspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
+  name: logAnalyticsWorkspaceName
+  location: location
   properties: {
-    linkedStorageAccount: linkedStorageAccountId
+    retentionInDays: logRetentionDays
+    sku: {
+      name: 'PerGB2018'
+    }
+    publicNetworkAccessForIngestion: 'Disabled'
+    publicNetworkAccessForQuery: 'Disabled'
   }
-
-  dependsOn: [
-    applicationInsights
-  ]
+  tags: tags
 }
 
-output applicationInsightsConnectionString string = applicationInsights.outputs.connectionString
-output applicationInsightsId string = applicationInsights.outputs.resourceId
-output applicationInsightsInstrumentationKey string = applicationInsights.outputs.instrumentationKey
-output applicationInsightsName string = applicationInsights.outputs.name
-output logAnalyticsWorkspaceId string = logAnalytics.outputs.resourceId
-output logAnalyticsWorkspaceName string = logAnalytics.outputs.name
+resource appInsights 'Microsoft.Insights/components@2020-02-02' = {
+  name: applicationInsightsName
+  location: location
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+    Flow_Type: 'Bluefield'
+    IngestionMode: 'LogAnalytics'
+    publicNetworkAccessForIngestion: 'Disabled'
+    publicNetworkAccessForQuery: 'Disabled'
+    WorkspaceResourceId: workspace.id
+  }
+  tags: tags
+}
+
+resource privateLinkScope 'Microsoft.Insights/privateLinkScopes@2021-09-01' = {
+  name: privateLinkScopeName
+  location: 'global'
+  properties: {
+    accessModeSettings: {
+      ingestionAccessMode: 'PrivateOnly'
+      queryAccessMode: 'PrivateOnly'
+    }
+  }
+  tags: tags
+}
+
+resource workspaceScopedResource 'Microsoft.Insights/privateLinkScopes/scopedResources@2021-09-01' = {
+  parent: privateLinkScope
+  name: 'log-analytics-workspace'
+  properties: {
+    linkedResourceId: workspace.id
+  }
+}
+
+resource appInsightsScopedResource 'Microsoft.Insights/privateLinkScopes/scopedResources@2021-09-01' = {
+  parent: privateLinkScope
+  name: 'application-insights'
+  properties: {
+    linkedResourceId: appInsights.id
+  }
+}
+
+output workspaceResourceId string = workspace.id
+output appInsightsResourceId string = appInsights.id
+output privateLinkScopeResourceId string = privateLinkScope.id

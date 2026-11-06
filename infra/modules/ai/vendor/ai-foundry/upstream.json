@@ -1,0 +1,22 @@
+{
+  "repository": "https://github.com/Azure/bicep-registry-modules",
+  "version": "0.7.0",
+  "commit": "fb03304ac5cb8c8002d56eb30e7c7b7f422ccb23",
+  "path": "avm/ptn/ai-ml/ai-foundry",
+  "sha256": {
+    "LICENSE": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+    "main.bicep": "61997a4df3d440e9db9e3ef187cde4885b243c8453170d20f72d58fc7777dd94",
+    "modules/account.bicep": "188063c1beaea23ede7355c7f84b6a22cc6b223592dec2e56d37968b109c23f2",
+    "modules/aiSearch.bicep": "f61a3bc9cf28670ebb62cff88c475c8dba35b17842c4928fd55ac6924ff9198d",
+    "modules/cosmosDb.bicep": "7d868555dada6ea7f21a2c3bdd94e68623550cd949563aa60ec15972eef17bd2",
+    "modules/keyVault.bicep": "887e78bd317429e897b82fdd767624795bfbafe75eaddfa4f46cc364cf903881",
+    "modules/parseResourceIdFunctions.bicep": "06fe27e63cfe5a1751576acd8f6599806deeb8c3464d48380b0c0baaeee88e98",
+    "modules/storageAccount.bicep": "ab3013602530cb54f7e592e5c377fcd6f9b25c73fbd6caa300256b5eeec6633b",
+    "modules/project/main.bicep": "21a64874e737148a340185265cc9f856d653b5308e52e7064b467da3718f138d",
+    "modules/project/role-assignments/aiSearch.bicep": "630b3f2d9b05bc43f58973c27bf5ee928d27fef89da0672aff673ea712e9cbf5",
+    "modules/project/role-assignments/cosmosDb.bicep": "2322d2f769e66e5fb3cd42c4a1850f9569a9d27c33c4a8c95910e73294526c10",
+    "modules/project/role-assignments/cosmosDbDataPlane.bicep": "a137e1931c076affe99aa5336e1b65bf8c87366051467947b10bc4dac5d06bb5",
+    "modules/project/role-assignments/storageAccount.bicep": "759cbe00a42b7fe8be81746ea46c49dd1dec33df8f1a7bdfe5131c4b5e9f56a4",
+    "modules/project/role-assignments/storageAccountDataPlane.bicep": "1bca4f4789b682edbddbdfb8a49d1ca589b2a4fe1b34bb78678b1f35531bfcf9"
+  }
+}
