@@ -5,6 +5,7 @@ param foundryProjectName string
 param location string
 param skuName string
 param tags object
+param agentSubnetResourceId string = ''
 
 // Upstream ties private access to DNS zone groups; the pinned copy keeps DNS policy-owned.
 module foundry 'vendor/ai-foundry/main.bicep' = {
@@ -16,6 +17,7 @@ module foundry 'vendor/ai-foundry/main.bicep' = {
     tags: tags
     enableTelemetry: false
     includeAssociatedResources: false
+    agentSubnetResourceId: empty(agentSubnetResourceId) ? null : agentSubnetResourceId
     aiModelDeployments: []
     aiFoundryConfiguration: {
       accountName: foundryName

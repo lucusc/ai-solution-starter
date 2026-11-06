@@ -19,6 +19,8 @@ function runHook(t, platform, hook, invalid = false, overrides = {}) {
     'infra/main.parameters.json',
     'infra/validate-parameters.cjs',
     'infra/validate-azd-environment.cjs',
+    'infra/configure-content-understanding.cjs',
+    'infra/Set-ContentUnderstandingDefault.ps1',
   ]) {
     fs.copyFileSync(path.join(repositoryRoot, file), path.join(root, file));
   }
@@ -34,8 +36,6 @@ function runHook(t, platform, hook, invalid = false, overrides = {}) {
     AZURE_RESOURCE_GROUP: 'rg-synthetic-hooks-test',
     AZURE_LOCATION: 'canadacentral',
     INFRA_SQL_ADMIN_OBJECT_ID: '33333333-3333-4333-8333-333333333333',
-    INFRA_OPEN_AI_EXTRACTION_DEPLOYMENT_NAME: 'synthetic-extraction',
-    INFRA_OPEN_AI_REASONING_DEPLOYMENT_NAME: 'synthetic-reasoning',
   });
   if (invalid) {
     environment.INFRA_SQL_ADMIN_OBJECT_ID = '';
@@ -106,5 +106,12 @@ for (const platform of ['posix', 'windows']) {
     });
     assert.notEqual(result.status, 0, result.output);
     assert.match(result.output, /The upload container \(first invoiceContainerNames entry\) must not be instructions/);
+  });
+  test(`${platform} postprovision does no Azure work when CU defaults are disabled`, { skip }, (t) => {
+    const result = runHook(t, platform, 'postprovision', false, {
+      INFRA_CONFIGURE_CONTENT_UNDERSTANDING_DEFAULTS: 'false',
+    });
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /disabled|skipped/i);
   });
 }

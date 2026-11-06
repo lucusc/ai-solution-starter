@@ -10,6 +10,9 @@ param addressPrefix string
 param webIntegrationSubnetPrefix string
 param logicIntegrationSubnetPrefix string
 param privateEndpointSubnetPrefix string
+param enableFoundryAgentServices bool = false
+param agentSubnetPrefix string = '10.0.4.0/24'
+param existingAgentSubnetId string = ''
 
 resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = if (!useExistingNetwork) {
   name: name
@@ -21,7 +24,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = if (!useExistingN
         addressPrefix
       ]
     }
-    subnets: [
+    subnets: concat([
       {
         name: 'app-int-subnet'
         properties: {
@@ -57,7 +60,22 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = if (!useExistingN
           privateEndpointNetworkPolicies: 'Disabled'
         }
       }
-    ]
+    ], enableFoundryAgentServices ? [
+      {
+        name: 'agent-subnet'
+        properties: {
+          addressPrefix: agentSubnetPrefix
+          delegations: [
+            {
+              name: 'foundry-agents'
+              properties: {
+                serviceName: 'Microsoft.App/environments'
+              }
+            }
+          ]
+        }
+      }
+    ] : [])
   }
 }
 
@@ -65,3 +83,4 @@ output resourceId string = useExistingNetwork ? existingVirtualNetworkResourceId
 output webIntegrationSubnetId string = useExistingNetwork ? existingWebIntegrationSubnetId : '${vnet.id}/subnets/app-int-subnet'
 output logicIntegrationSubnetId string = useExistingNetwork ? existingLogicIntegrationSubnetId : '${vnet.id}/subnets/logic-int-subnet'
 output privateEndpointSubnetId string = useExistingNetwork ? existingPrivateEndpointSubnetId : '${vnet.id}/subnets/backend-subnet'
+output agentSubnetId string = !enableFoundryAgentServices ? '' : (useExistingNetwork ? existingAgentSubnetId : '${vnet.id}/subnets/agent-subnet')

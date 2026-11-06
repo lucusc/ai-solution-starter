@@ -58,9 +58,6 @@ param applicationInsightsName string = ''
 param documentIntelligenceName string = ''
 
 @maxLength(64)
-param openAiName string = ''
-
-@maxLength(64)
 param foundryName string = ''
 
 @maxLength(64)
@@ -88,24 +85,6 @@ param contentUnderstandingEmbeddingModelVersion string = '1'
 param documentIntelligenceModelId string
 
 @minLength(1)
-param openAiExtractionDeploymentName string
-
-@minLength(1)
-param openAiExtractionModelName string
-
-@minLength(1)
-param openAiExtractionModelVersion string
-
-@minLength(1)
-param openAiReasoningDeploymentName string
-
-@minLength(1)
-param openAiReasoningModelName string
-
-@minLength(1)
-param openAiReasoningModelVersion string
-
-@minLength(1)
 param invoiceContainerNames array = [
   'invoices'
   'raw-json'
@@ -128,6 +107,37 @@ param virtualNetworkAddressPrefix string = '10.0.0.0/16'
 param webIntegrationSubnetPrefix string = '10.0.2.0/24'
 param logicIntegrationSubnetPrefix string = '10.0.3.0/24'
 param privateEndpointSubnetPrefix string = '10.0.1.0/24'
+
+@allowed(['policy', 'existing', 'create'])
+param privateDnsMode string = 'policy'
+param existingPrivateDnsZoneIds {
+  *: string
+} = {}
+
+param enableFoundryAgentServices bool = true
+param agentSubnetId string = ''
+param agentSubnetPrefix string = '10.0.4.0/24'
+param createFoundryAgentSearch bool = true
+param createFoundryAgentStorage bool = true
+param createFoundryAgentCosmos bool = true
+param existingFoundryAgentSearchResourceId string = ''
+param existingFoundryAgentStorageResourceId string = ''
+param existingFoundryAgentCosmosResourceId string = ''
+param foundryAgentSearchName string = ''
+param foundryAgentStorageName string = ''
+param foundryAgentCosmosName string = ''
+@allowed(['basic', 'standard', 'standard2', 'standard3'])
+param foundryAgentSearchSku string = 'basic'
+@minValue(1)
+@maxValue(12)
+param foundryAgentSearchReplicaCount int = 1
+@minValue(1)
+@maxValue(12)
+param foundryAgentSearchPartitionCount int = 1
+param foundryAgentCosmosServerless bool = true
+@minValue(5000)
+param foundryAgentCosmosTotalThroughputLimit int = 5000
+param configureContentUnderstandingDefaults bool = false
 
 @maxLength(63)
 param sqlServerName string = ''
@@ -171,11 +181,7 @@ param logicPlanSkuName string = 'WS1'
 param storageSkuName string = 'Standard_LRS'
 param cognitiveServicesSkuName string = 'S0'
 param nodeRuntimeStack string = 'NODE|22-lts'
-param openAiDeploymentSkuName string = 'Standard'
-@minValue(1)
-param openAiDeploymentCapacity int = 1
 param documentIntelligenceLocation string = location
-param openAiLocation string = location
 param foundryLocation string = location
 
 param foundryModelDeploymentSkuName string = 'GlobalStandard'
@@ -213,15 +219,15 @@ var resourceNames = {
   logAnalyticsWorkspace: empty(logAnalyticsWorkspaceName) ? 'log-${nameSuffix}' : logAnalyticsWorkspaceName
   applicationInsights: empty(applicationInsightsName) ? 'appi-${nameSuffix}' : applicationInsightsName
   documentIntelligence: empty(documentIntelligenceName) ? 'di-${nameSuffix}' : documentIntelligenceName
-  openAi: empty(openAiName) ? 'oai-${nameSuffix}' : openAiName
   foundry: empty(foundryName) ? 'aif-${nameSuffix}' : foundryName
   foundryProject: empty(foundryProjectName) ? 'proj-${nameSuffix}' : foundryProjectName
   sqlServer: empty(sqlServerName) ? 'sql-${nameSuffix}' : sqlServerName
   sqlDatabase: empty(sqlDatabaseName) ? 'sqldb-${nameSuffix}' : sqlDatabaseName
+  agentSearch: empty(foundryAgentSearchName) ? 'srch-${nameSuffix}' : foundryAgentSearchName
+  agentStorage: empty(foundryAgentStorageName) ? 'st${workload}${environment}ag${resourceToken}' : foundryAgentStorageName
+  agentCosmos: empty(foundryAgentCosmosName) ? 'cosmos-${nameSuffix}' : foundryAgentCosmosName
 }
 var monitoringPrivateLinkScopeName = 'ampls-${nameSuffix}'
-
-var deploySeparateReasoningModel = toLower(openAiReasoningDeploymentName) != toLower(openAiExtractionDeploymentName)
 
 var tags = {
   application: 'rpa-ef'
@@ -249,6 +255,9 @@ module applicationNetwork 'modules/networking/application-network.bicep' = {
     webIntegrationSubnetPrefix: webIntegrationSubnetPrefix
     logicIntegrationSubnetPrefix: logicIntegrationSubnetPrefix
     privateEndpointSubnetPrefix: privateEndpointSubnetPrefix
+    enableFoundryAgentServices: enableFoundryAgentServices
+    agentSubnetPrefix: agentSubnetPrefix
+    existingAgentSubnetId: agentSubnetId
     tags: tags
   }
 }
@@ -335,16 +344,6 @@ module documentIntelligence 'modules/ai/document-intelligence.bicep' = {
   }
 }
 
-module openAi 'modules/ai/openai.bicep' = {
-  name: 'openai-${environment}'
-  params: {
-    location: openAiLocation
-    openAiName: resourceNames.openAi
-    skuName: cognitiveServicesSkuName
-    tags: tags
-  }
-}
-
 module foundry 'modules/ai/foundry.bicep' = {
   name: 'foundry-${environment}'
   params: {
@@ -355,6 +354,46 @@ module foundry 'modules/ai/foundry.bicep' = {
     location: foundryLocation
     skuName: cognitiveServicesSkuName
     tags: tags
+    agentSubnetResourceId: applicationNetwork.outputs.agentSubnetId
+  }
+}
+
+module agentSearch 'modules/ai/agent-search.bicep' = if (enableFoundryAgentServices) {
+  name: 'agent-search-${environment}'
+  params: {
+    createResource: createFoundryAgentSearch
+    existingResourceId: existingFoundryAgentSearchResourceId
+    name: resourceNames.agentSearch
+    location: foundryLocation
+    tags: tags
+    sku: foundryAgentSearchSku
+    replicaCount: foundryAgentSearchReplicaCount
+    partitionCount: foundryAgentSearchPartitionCount
+  }
+}
+
+module agentStorage 'modules/ai/agent-storage.bicep' = if (enableFoundryAgentServices) {
+  name: 'agent-storage-${environment}'
+  params: {
+    createResource: createFoundryAgentStorage
+    existingResourceId: existingFoundryAgentStorageResourceId
+    name: resourceNames.agentStorage
+    location: foundryLocation
+    tags: tags
+    sku: storageSkuName
+  }
+}
+
+module agentCosmos 'modules/ai/agent-cosmos.bicep' = if (enableFoundryAgentServices) {
+  name: 'agent-cosmos-${environment}'
+  params: {
+    createResource: createFoundryAgentCosmos
+    existingResourceId: existingFoundryAgentCosmosResourceId
+    name: resourceNames.agentCosmos
+    location: foundryLocation
+    tags: tags
+    serverless: foundryAgentCosmosServerless
+    totalThroughputLimit: foundryAgentCosmosTotalThroughputLimit
   }
 }
 
@@ -400,37 +439,6 @@ module contentUnderstandingEmbeddingModelDeployment 'modules/ai/openai-model-dep
     modelVersion: contentUnderstandingEmbeddingModelVersion
     skuCapacity: foundryModelDeploymentCapacity
     skuName: foundryModelDeploymentSkuName
-  }
-}
-
-module openAiExtractionDeployment 'modules/ai/openai-model-deployment.bicep' = {
-  name: 'openai-extraction-${environment}'
-  dependsOn: [
-    openAi
-  ]
-  params: {
-    accountName: resourceNames.openAi
-    deploymentName: openAiExtractionDeploymentName
-    modelName: openAiExtractionModelName
-    modelVersion: openAiExtractionModelVersion
-    skuCapacity: openAiDeploymentCapacity
-    skuName: openAiDeploymentSkuName
-  }
-}
-
-// Deployments on one account are serialized to avoid concurrent-update conflicts.
-module openAiReasoningDeployment 'modules/ai/openai-model-deployment.bicep' = if (deploySeparateReasoningModel) {
-  name: 'openai-reasoning-${environment}'
-  dependsOn: [
-    openAiExtractionDeployment
-  ]
-  params: {
-    accountName: resourceNames.openAi
-    deploymentName: openAiReasoningDeploymentName
-    modelName: openAiReasoningModelName
-    modelVersion: openAiReasoningModelVersion
-    skuCapacity: openAiDeploymentCapacity
-    skuName: openAiDeploymentSkuName
   }
 }
 
@@ -480,9 +488,6 @@ module logicApp 'modules/host/logic-app.bicep' = {
       AZURE_FOUNDRY_DEPLOYMENT_NAME: 'cu-gpt-5-6-luna'
       AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT: documentIntelligence.outputs.endpoint
       AZURE_DOCUMENT_INTELLIGENCE_MODEL_ID: documentIntelligenceModelId
-      AZURE_OPENAI_ENDPOINT: openAi.outputs.endpoint
-      AZURE_OPENAI_EXTRACTION_DEPLOYMENT: openAiExtractionDeploymentName
-      AZURE_OPENAI_REASONING_DEPLOYMENT: openAiReasoningDeploymentName
       'Workflows.invoice-extractor-api-daily-report.FlowState': 'Disabled'
       'Workflows.invoice-extractor-ocr.FlowState': 'Disabled'
     }
@@ -548,15 +553,15 @@ module foundryAccess 'modules/security/cognitive-services-access.bicep' = {
   }
 }
 
-module openAiAccess 'modules/security/cognitive-services-access.bicep' = {
-  name: 'openai-access-${environment}'
+module contentUnderstandingAccess 'modules/security/cognitive-services-access.bicep' = {
+  name: 'content-understanding-access-${environment}'
   dependsOn: [
-    openAi
+    foundry
   ]
   params: {
-    accountName: resourceNames.openAi
+    accountName: resourceNames.foundry
     principalId: workflowsIdentity.properties.principalId
-    roleDefinitionId: '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
+    roleDefinitionId: '379c52cb-64de-498c-8b5b-c6170d6c49d4'
     assignRole: assignRole
   }
 }
@@ -613,6 +618,7 @@ var privateEndpointTargets = [
       'sites'
     ]
     targetResourceId: webApp.outputs.resourceId
+    dnsZoneNames: ['privatelink.azurewebsites.net']
   }
   {
     name: empty(logicAppName) ? 'pep-${workload}-logic-${environment}-${resourceToken}' : '${logicAppName}-pe'
@@ -620,6 +626,7 @@ var privateEndpointTargets = [
       'sites'
     ]
     targetResourceId: logicApp.outputs.resourceId
+    dnsZoneNames: ['privatelink.azurewebsites.net']
   }
   {
     name: empty(runtimeStorageName) ? 'pep-${workload}-runtime-blob-${environment}-${resourceToken}' : '${runtimeStorageName}-blob-pe'
@@ -627,6 +634,7 @@ var privateEndpointTargets = [
       'blob'
     ]
     targetResourceId: runtimeStorage.outputs.resourceId
+    dnsZoneNames: ['privatelink.blob.core.windows.net']
   }
   {
     name: empty(runtimeStorageName) ? 'pep-${workload}-runtime-file-${environment}-${resourceToken}' : '${runtimeStorageName}-file-pe'
@@ -634,6 +642,7 @@ var privateEndpointTargets = [
       'file'
     ]
     targetResourceId: runtimeStorage.outputs.resourceId
+    dnsZoneNames: ['privatelink.file.core.windows.net']
   }
   {
     name: empty(runtimeStorageName) ? 'pep-${workload}-runtime-queue-${environment}-${resourceToken}' : '${runtimeStorageName}-queue-pe'
@@ -641,6 +650,7 @@ var privateEndpointTargets = [
       'queue'
     ]
     targetResourceId: runtimeStorage.outputs.resourceId
+    dnsZoneNames: ['privatelink.queue.core.windows.net']
   }
   {
     name: empty(runtimeStorageName) ? 'pep-${workload}-runtime-table-${environment}-${resourceToken}' : '${runtimeStorageName}-table-pe'
@@ -648,6 +658,7 @@ var privateEndpointTargets = [
       'table'
     ]
     targetResourceId: runtimeStorage.outputs.resourceId
+    dnsZoneNames: ['privatelink.table.core.windows.net']
   }
   {
     name: empty(invoiceStorageName) ? 'pep-${workload}-invoice-blob-${environment}-${resourceToken}' : '${invoiceStorageName}-blob-pe'
@@ -655,6 +666,7 @@ var privateEndpointTargets = [
       'blob'
     ]
     targetResourceId: invoiceStorage.outputs.resourceId
+    dnsZoneNames: ['privatelink.blob.core.windows.net']
   }
   {
     name: empty(keyVaultName) ? 'pep-${workload}-vault-${environment}-${resourceToken}' : '${keyVaultName}-pe'
@@ -662,6 +674,7 @@ var privateEndpointTargets = [
       'vault'
     ]
     targetResourceId: vault.outputs.resourceId
+    dnsZoneNames: ['privatelink.vaultcore.azure.net']
   }
   {
     name: empty(documentIntelligenceName) ? 'pep-${workload}-di-${environment}-${resourceToken}' : '${documentIntelligenceName}-pe'
@@ -669,13 +682,7 @@ var privateEndpointTargets = [
       'account'
     ]
     targetResourceId: documentIntelligence.outputs.resourceId
-  }
-  {
-    name: empty(openAiName) ? 'pep-${workload}-oai-${environment}-${resourceToken}' : '${openAiName}-pe'
-    privateLinkGroupIds: [
-      'account'
-    ]
-    targetResourceId: openAi.outputs.resourceId
+    dnsZoneNames: ['privatelink.cognitiveservices.azure.com']
   }
   {
     name: empty(foundryName) ? 'pep-${workload}-foundry-${environment}-${resourceToken}' : '${take(foundryName, 61)}-pe'
@@ -683,6 +690,11 @@ var privateEndpointTargets = [
       'account'
     ]
     targetResourceId: foundry.outputs.resourceId
+    dnsZoneNames: [
+      'privatelink.cognitiveservices.azure.com'
+      'privatelink.openai.azure.com'
+      'privatelink.services.ai.azure.com'
+    ]
   }
   {
     name: 'pep-${workload}-monitor-${environment}-${resourceToken}'
@@ -690,6 +702,13 @@ var privateEndpointTargets = [
       'azuremonitor'
     ]
     targetResourceId: monitoring.outputs.privateLinkScopeResourceId
+    dnsZoneNames: [
+      'privatelink.monitor.azure.com'
+      'privatelink.oms.opinsights.azure.com'
+      'privatelink.ods.opinsights.azure.com'
+      'privatelink.agentsvc.azure-automation.net'
+      'privatelink.blob.core.windows.net'
+    ]
   }
   {
     name: empty(sqlServerName) ? 'pep-${workload}-sql-${environment}-${resourceToken}' : '${sqlServerName}-pe'
@@ -697,16 +716,67 @@ var privateEndpointTargets = [
       'sqlServer'
     ]
     targetResourceId: sql.outputs.serverResourceId
+    dnsZoneNames: ['privatelink.database.windows.net']
   }
 ]
+
+var agentEndpointTargets = enableFoundryAgentServices ? [
+  {
+    name: 'pep-${workload}-agent-search-${environment}-${resourceToken}'
+    privateLinkGroupIds: ['searchService']
+    targetResourceId: agentSearch!.outputs.resourceId
+    dnsZoneNames: ['privatelink.search.windows.net']
+  }
+  {
+    name: 'pep-${workload}-agent-storage-${environment}-${resourceToken}'
+    privateLinkGroupIds: ['blob']
+    targetResourceId: agentStorage!.outputs.resourceId
+    dnsZoneNames: ['privatelink.blob.core.windows.net']
+  }
+  {
+    name: 'pep-${workload}-agent-cosmos-${environment}-${resourceToken}'
+    privateLinkGroupIds: ['Sql']
+    targetResourceId: agentCosmos!.outputs.resourceId
+    dnsZoneNames: ['privatelink.documents.azure.com']
+  }
+] : []
+var allEndpointTargets = concat(privateEndpointTargets, agentEndpointTargets)
+var requiredPrivateDnsZoneNames = union([], flatten(map(allEndpointTargets, target => target.dnsZoneNames)))
+
+module privateDns 'modules/networking/private-dns.bicep' = {
+  name: 'private-dns-${environment}'
+  params: {
+    createZones: privateDnsMode == 'create'
+    zoneNames: requiredPrivateDnsZoneNames
+    virtualNetworkResourceId: applicationNetwork.outputs.resourceId
+    tags: tags
+  }
+}
+var resolvedPrivateDnsZoneIds = privateDnsMode == 'policy' ? {} : (privateDnsMode == 'existing' ? existingPrivateDnsZoneIds : privateDns.outputs.zoneIds)
 
 module privateEndpoints 'modules/networking/private-endpoints.bicep' = {
   name: 'private-endpoints-${environment}'
   params: {
     location: location
     privateEndpointSubnetId: applicationNetwork.outputs.privateEndpointSubnetId
-    targets: privateEndpointTargets
+    targets: allEndpointTargets
+    privateDnsZoneIds: resolvedPrivateDnsZoneIds
     tags: tags
+  }
+}
+
+module agentServices 'modules/ai/agent-services.bicep' = if (enableFoundryAgentServices) {
+  name: 'agent-services-${environment}'
+  dependsOn: [
+    privateEndpoints
+  ]
+  params: {
+    accountName: resourceNames.foundry
+    projectName: resourceNames.foundryProject
+    storageResourceId: agentStorage!.outputs.resourceId
+    searchResourceId: agentSearch!.outputs.resourceId
+    cosmosResourceId: agentCosmos!.outputs.resourceId
+    assignRole: assignRole
   }
 }
 
@@ -739,8 +809,6 @@ output logAnalyticsWorkspaceResourceId string = monitoring.outputs.workspaceReso
 output applicationInsightsResourceId string = monitoring.outputs.appInsightsResourceId
 output documentIntelligenceResourceId string = documentIntelligence.outputs.resourceId
 output documentIntelligenceEndpoint string = documentIntelligence.outputs.endpoint
-output openAiResourceId string = openAi.outputs.resourceId
-output openAiEndpoint string = openAi.outputs.endpoint
 output foundryResourceId string = foundry.outputs.resourceId
 output foundryProjectResourceId string = foundry.outputs.projectResourceId
 output foundryEndpoint string = foundry.outputs.endpoint
@@ -756,11 +824,24 @@ output contentUnderstandingModels object = {
   alternateCompletion: contentUnderstandingAlternateModelName
   embedding: contentUnderstandingEmbeddingModelName
 }
-output openAiExtractionDeploymentResourceId string = openAiExtractionDeployment.outputs.deploymentResourceId
-output openAiReasoningDeploymentResourceId string = deploySeparateReasoningModel ? openAiReasoningDeployment!.outputs.deploymentResourceId : openAiExtractionDeployment.outputs.deploymentResourceId
 output privateEndpointResourceIds array = privateEndpoints.outputs.privateEndpointResourceIds
 output resolvedResourceNames object = resourceNames
-output resolvedPrivateEndpointNames array = map(privateEndpointTargets, target => target.name)
+output resolvedPrivateEndpointNames array = map(allEndpointTargets, target => target.name)
+output privateDnsConfiguration object = {
+  mode: privateDnsMode
+  zoneIds: resolvedPrivateDnsZoneIds
+  requiredZoneNames: requiredPrivateDnsZoneNames
+}
+output configureContentUnderstandingDefaults bool = configureContentUnderstandingDefaults
+output foundryAgentConfiguration object = {
+  enabled: enableFoundryAgentServices
+  subnetId: applicationNetwork.outputs.agentSubnetId
+  storageResourceId: enableFoundryAgentServices ? agentStorage!.outputs.resourceId : ''
+  searchResourceId: enableFoundryAgentServices ? agentSearch!.outputs.resourceId : ''
+  cosmosResourceId: enableFoundryAgentServices ? agentCosmos!.outputs.resourceId : ''
+  projectPrincipalId: enableFoundryAgentServices ? agentServices!.outputs.projectPrincipalId : ''
+  capabilityHostResourceId: enableFoundryAgentServices ? agentServices!.outputs.capabilityHostResourceId : ''
+}
 output documentIntelligenceModelId string = documentIntelligenceModelId
 output sqlServerResourceId string = sql.outputs.serverResourceId
 output sqlDatabaseResourceId string = sql.outputs.databaseResourceId
@@ -787,7 +868,7 @@ output deferredReadinessRequirements array = [
   'Application user authentication'
   'Workflow Service Plan content-share authentication without storage keys'
   'Application Insights telemetry settings'
-  'Policy-managed private DNS, routing, and live connectivity validation'
+  'Private DNS resolution, platform routing, and live connectivity validation'
 ]
 output workflowStateRequirements object = {
   'Workflows.invoice-extractor-api-daily-report.FlowState': 'Disabled'

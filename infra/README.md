@@ -4,11 +4,11 @@
 
 - Use an existing, approved resource group for a new environment.
 - Obtain owner approval for region, service names/SKUs, cost, VNet address ranges,
-  PBMM connectivity and DNS policy coverage,
+  platform connectivity and the selected private DNS mode,
   SQL administration, monitoring access, and AI models/quota.
 - Install Azure Developer CLI (`azd`), Azure CLI with Bicep, and Node.js.
   Windows hooks also require PowerShell 7+. Linux and macOS hooks use `sh`
-  and do not require PowerShell.
+  and require PowerShell only when Content Understanding defaults automation is enabled.
 - This project provisions infrastructure, identities, optional role assignments,
   and the non-secret runtime/service settings described below. It does not
   deploy app/workflow content, secrets, application authentication, or SQL
@@ -47,11 +47,11 @@ To override the invoice list, set optional `INFRA_INVOICE_CONTAINER_NAMES`
 to a JSON array, for example `'["invoices","raw-json"]'`; `instructions`
 is still included and duplicate names are removed. Existing network
 resource IDs are required only when opting into existing-network mode. Private
-DNS zone IDs are not accepted; DNS remains policy-managed.
+DNS defaults to policy-owned; see [private DNS modes](#private-dns-modes).
 
 | Purpose | Required variables |
 | --- | --- |
-| AI/OCR | `INFRA_DOCUMENT_INTELLIGENCE_MODEL_ID`, `INFRA_OPEN_AI_EXTRACTION_DEPLOYMENT_NAME`, `INFRA_OPEN_AI_EXTRACTION_MODEL_NAME`, `INFRA_OPEN_AI_EXTRACTION_MODEL_VERSION`, `INFRA_OPEN_AI_REASONING_DEPLOYMENT_NAME`, `INFRA_OPEN_AI_REASONING_MODEL_NAME`, `INFRA_OPEN_AI_REASONING_MODEL_VERSION` |
+| AI/OCR | `INFRA_DOCUMENT_INTELLIGENCE_MODEL_ID` |
 | SQL | `INFRA_SQL_ADMIN_NAME`, `INFRA_SQL_ADMIN_OBJECT_ID` |
 
 Set each required value with:
@@ -95,8 +95,7 @@ role-permission warning disappears.
 | Logic App system-assigned identity | Invoice storage account | Storage Blob Data Reader |
 | Logic App system-assigned identity | Application Key Vault | Key Vault Secrets User |
 | Workflow user-assigned identity | Runtime storage account | Storage Account Contributor, Storage Blob Data Owner, Storage Queue Data Contributor, Storage Table Data Contributor |
-| Workflow user-assigned identity | Foundry account | Cognitive Services OpenAI User |
-| Workflow user-assigned identity | Standalone OpenAI account | Cognitive Services OpenAI User |
+| Workflow user-assigned identity | Foundry account | Cognitive Services OpenAI User, Cognitive Services Content Understanding Reader |
 | Workflow user-assigned identity | Document Intelligence account | Cognitive Services User |
 
 The workflow identity is created as
@@ -104,8 +103,10 @@ The workflow identity is created as
 alongside its system identity. Outputs `workflowsIdentityResourceId` and
 `workflowsIdentityPrincipalId` identify it. The Blob connector uses the system
 identity; the runtime host and AI HTTP calls select the user-assigned identity.
-No database grants, registry permissions, deployer permissions, or web app
-AI permissions are added.
+No SQL grants, registry permissions, deployer permissions, or web app AI
+permissions are added. The separate Foundry project identity receives agent
+backing-resource grants when agents and `assignRole` are enabled; see
+[private standard agents](#private-standard-agents).
 
 The four runtime-storage roles follow Microsoft's
 [Logic Apps host-storage identity setup](https://learn.microsoft.com/azure/logic-apps/create-single-tenant-workflows-azure-portal#set-up-managed-identity-access-to-your-storage-account).
@@ -140,11 +141,9 @@ The Logic App receives:
   The service endpoint and project endpoint are not interchangeable with this
   inference endpoint. The deployed workflow must explicitly select the workflow
   user-assigned identity for its AI calls.
-- Preparation settings `AZURE_OPENAI_ENDPOINT`,
-  `AZURE_OPENAI_EXTRACTION_DEPLOYMENT`, `AZURE_OPENAI_REASONING_DEPLOYMENT`,
-  `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT`, and
+- Preparation settings `AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT` and
   `AZURE_DOCUMENT_INTELLIGENCE_MODEL_ID`. The checked-in workflow does not
-  consume these standalone OpenAI/Document Intelligence settings or automatically
+  consume these Document Intelligence settings or automatically
   fall back to those services.
 - Disabled flow-state settings for `invoice-extractor-api-daily-report` and
   `invoice-extractor-ocr`, preserving the existing release restrictions.
@@ -205,12 +204,13 @@ rename `sqlAdminGroupName`/`sqlAdminGroupObjectId` to
 Operator-owned azd environments and local parameter files are not automatically
 modified. Keep resource-name overrides unchanged.
 
-### Application networking and policy-managed DNS
+### Application networking
 
-By default, deployment creates a dedicated application VNet and three subnets in
+By default, deployment creates a dedicated application VNet and four subnets in
 the selected resource group and region. Names and subnet IDs are derived
 internally. To use an existing network instead, supply the full resource IDs
-for an existing VNet and all three of its subnets. The mode is inferred when
+for an existing VNet and its integration/endpoint subnets, plus a dedicated agent
+subnet when agents are enabled. The mode is inferred when
 `INFRA_EXISTING_VIRTUAL_NETWORK_RESOURCE_ID` is set; no separate toggle is needed:
 
 | Purpose | Existing-network input |
@@ -219,16 +219,19 @@ for an existing VNet and all three of its subnets. The mode is inferred when
 | Web integration subnet | `INFRA_WEB_INTEGRATION_SUBNET_ID` |
 | Logic App integration subnet | `INFRA_LOGIC_INTEGRATION_SUBNET_ID` |
 | Private endpoint subnet | `INFRA_PRIVATE_ENDPOINT_SUBNET_ID` |
+| Foundry agent subnet | `INFRA_AGENT_SUBNET_ID` (required with agents enabled) |
 
 When existing-network mode is enabled, the template does not create or modify
-the VNet or subnets. All three subnet IDs must refer to the supplied VNet. The
+the VNet or subnets. All subnet IDs must refer to the supplied VNet and be distinct. The
 web and Logic App integration subnets must be in the app resources' region and
 delegated to `Microsoft.Web/serverFarms`; the private endpoint subnet must have
 private endpoint network policies disabled and enough free addresses for the
-13 endpoints. Obtain confirmation from the network owner that these settings,
+multi-IP endpoints. The agent subnet must be delegated to
+`Microsoft.App/environments`, exclusive to this Foundry account, and `/27` or
+larger, with a subnet name of at most 63 UTF-8 bytes. Obtain confirmation from the network owner that these settings,
 subscription/tenant compatibility, permissions, routing, firewall rules, and
 private DNS policy coverage are appropriate. Offline validation checks the
-resource ID format and that all three subnet IDs are children of the supplied
+resource ID format and that the subnet IDs are children of the supplied
 VNet; it cannot inspect or verify the actual Azure resources or their
 configuration.
 
@@ -242,6 +245,7 @@ For deployments that create a new VNet, the defaults follow the
 | Web integration (`app-int-subnet`) | `10.0.2.0/24` | `INFRA_WEB_INTEGRATION_SUBNET_PREFIX` |
 | Logic App integration (`logic-int-subnet`) | `10.0.3.0/24` | `INFRA_LOGIC_INTEGRATION_SUBNET_PREFIX` |
 | Private endpoints (`backend-subnet`) | `10.0.1.0/24` | `INFRA_PRIVATE_ENDPOINT_SUBNET_PREFIX` |
+| Foundry agents (`agent-subnet`) | `10.0.4.0/24` | `INFRA_AGENT_SUBNET_PREFIX` |
 
 Both integration subnets are delegated to `Microsoft.Web/serverFarms`.
 Both apps enable VNet application-traffic routing, and the Logic App also
@@ -250,8 +254,9 @@ enables content-share routing. These settings use the supported
 App Service API; see
 [App Service routing](https://learn.microsoft.com/azure/app-service/configure-vnet-integration-routing).
 Routing a content share does not authenticate or mount it.
-The private endpoint subnet is separate and not delegated; it hosts all 13
-private endpoints, including one Azure Monitor endpoint connected to an Azure
+The private endpoint subnet is separate and not delegated; it hosts 12 base
+private endpoints and three agent backing-resource endpoints when agents are
+enabled, including one Azure Monitor endpoint connected to an Azure
 Monitor Private Link Scope (AMPLS). The scope links the Log Analytics workspace
 and Application Insights component and uses private-only ingestion and query
 modes. Both resources also have public ingestion and query disabled. Public
@@ -272,9 +277,14 @@ Document Intelligence account. This ACL shape is checked locally; Azure
 preflight and private connectivity still require approved validation.
 
 Offline validation checks canonical RFC 1918 IPv4 address space, subnet
-containment, non-overlap, and at least 16 addresses per subnet (Azure reserves
-five; the endpoint subnet needs 13 usable addresses for all private endpoints,
-so overrides must be at least `/27`). `/24` defaults leave room for growth.
+containment and non-overlap. Agent overrides must be at least `/27`; endpoint
+overrides must be at least `/26`. Endpoint count is not an IP budget: Foundry,
+AMPLS and Cosmos can consume multiple addresses. `/26` supplies 59 usable IPs
+after Azure's five reservations; this is a conservative structural minimum,
+not a measured allocation or proof of sufficient free addresses. Verify actual
+NIC allocations and free capacity during approved preflight,
+especially for existing subnets, multi-region Cosmos and changing AMPLS members.
+`/24` defaults leave room for growth.
 Overrides are validated together with any defaults left in place.
 
 These defaults are not approved enterprise address allocations. Obtain network
@@ -282,13 +292,49 @@ owner approval and check overlap with PBMM, connected networks and other
 environments before provisioning or peering. Dev and prd have distinct VNet
 names but the same default address ranges; override ranges when connected.
 
-PBMM Azure Policy owns private endpoint DNS zone groups and their records in
-central zones. This template creates neither DNS zones, zone groups nor VNet
-DNS links. Confirm policy assignment, permissions and coverage for App Service,
-Storage blob/file/queue/table, SQL, Key Vault, Document Intelligence, OpenAI,
-Foundry and Azure Monitor. Foundry requires coverage for
-`privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com` and
-`privatelink.services.ai.azure.com`. Policy evaluation/remediation can finish after provisioning.
+### Private DNS modes
+
+Set `INFRA_PRIVATE_DNS_MODE` to one of:
+
+| Mode | Template responsibility | Resolution prerequisite |
+| --- | --- | --- |
+| `policy` (default) | No zones, endpoint zone groups or VNet links | Platform policy supplies records and resolution |
+| `existing` | Endpoint zone groups reference supplied zone IDs and maintain records | Platform links/central DNS already let the application VNet resolve those zones |
+| `create` | Deduplicated zones, endpoint zone groups and registration-disabled links to the new application VNet | Template-created VNet; custom DNS forwarding, if used, remains external |
+
+Use `create` for a standalone demo and `existing` with platform-owned resolution
+for a centrally managed deployment. `create` is rejected with an existing VNet.
+`existing` never changes VNet links in supplied zones. Peering alone does not
+make another VNet's zones available.
+
+```powershell
+azd env set INFRA_PRIVATE_DNS_MODE create
+```
+
+In `existing` mode, set `INFRA_EXISTING_PRIVATE_DNS_ZONE_IDS` to a JSON object
+mapping **canonical zone names** to full zone resource IDs. Zone IDs can be in
+another approved subscription/resource group in the same tenant. Supplying
+zone-group IDs is not supported. All required zones must be supplied; invalid,
+missing and mismatched entries are rejected. Synthetic single-entry example
+(not a complete deployable mapping):
+
+```json
+{
+  "privatelink.blob.core.windows.net": "/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-synthetic-dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+}
+```
+
+The `privateDnsConfiguration` output lists required zone names and the resolved
+zone IDs. Base coverage includes App Service (site and SCM), Storage
+blob/file/queue/table, SQL, Key Vault and Document Intelligence. Foundry's
+single account endpoint uses cognitive-services, OpenAI and services-ai zones.
+The OpenAI zone is still required even though the standalone OpenAI account
+is removed. Agent Search/Cosmos add their own zones; agent Storage reuses the
+blob zone. AMPLS requires all five zones documented in
+[Azure Monitor Private Link](https://learn.microsoft.com/azure/azure-monitor/fundamentals/private-link-configure#review-endpoints-dns-settings),
+including `privatelink.agentsvc.azure-automation.net`.
+
+In policy mode, confirm policy coverage; remediation can finish after provisioning.
 Before application release, verify endpoint approval, zone groups/records, both
 site and SCM name resolution, private Azure Monitor DNS resolution, and private
 service resolution from the application VNet and approved deployment/client
@@ -306,15 +352,15 @@ or a successful template build as evidence of private connectivity. Provisioning
 does not run these live checks.
 
 Peering, UDRs, NSGs, firewall/WAF access, central DNS forwarding/resolver
-configuration and DNS VNet links remain separately approved platform work.
+configuration and links to existing DNS zones remain separately approved platform work.
 DNS records alone do not provide connectivity or resolution from the selected VNet.
 This template does not establish forced firewall egress or PBMM compliance.
 
-The VNet and three subnet ID inputs are consumed only when all four are set;
+The VNet and three base subnet ID inputs are consumed only when all four are set;
 leave them unset when creating a new VNet. Partial input is rejected. The old direct parameter
 name `privateDnsZoneIds` remains rejected, and nine `INFRA_DNS_*_ZONE_ID`
-variables are not consumed; remove DNS zone IDs from operator-managed azd
-environments. No operator-owned files are migrated.
+variables are not consumed. Use the new canonical-name mapping for `existing`
+mode instead. No operator-owned files are migrated.
 For any already-provisioned environment, this is a network topology change, not
 a drop-in update: obtain a reviewed migration/rollback plan and preview before
 applying. Existing-network mode references only the supplied VNet and subnet IDs; it
@@ -324,8 +370,9 @@ does not adopt or manage them.
 
 Every new-environment deployment includes a Foundry (`AIServices`) account and
 project using the [Foundry pattern AVM](https://github.com/Azure/bicep-registry-modules/tree/avm/ptn/ai-ml/ai-foundry/0.7.0/avm/ptn/ai-ml/ai-foundry),
-pinned to 0.7.0. Standalone OpenAI, its extraction/reasoning deployments, and
-Document Intelligence are preserved. The Logic App's inference settings now
+pinned to 0.7.0. Standalone OpenAI, its extraction/reasoning deployments, grants,
+endpoint and template-owned preparation settings have been removed; Document
+Intelligence is preserved. The Logic App's inference settings
 reference Foundry; application/workflow content is still deployed separately.
 
 The [vendored AVM](modules/ai/vendor/ai-foundry/README.md) disables public access,
@@ -333,8 +380,8 @@ sets network ACLs to deny by default, and removes an unused bypass input.
 Upstream otherwise requires
 AVM-owned DNS zone groups to disable public access. The existing private endpoint
 module creates one Foundry `account` endpoint in the selected private endpoint
-subnet, with DNS still owned by PBMM policy. The project uses the account's
-private connectivity; no additional subnet is created.
+subnet, with DNS owned according to the selected mode. The project uses the
+account's private endpoint. Private agents use the separate delegated agent subnet.
 
 | Purpose | Default | Optional azd override |
 | --- | --- | --- |
@@ -344,16 +391,80 @@ private connectivity; no additional subnet is created.
 
 The account uses `INFRA_COGNITIVE_SERVICES_SKU_NAME` (default `S0`). Obtain owner
 approval for SKU, cost, region availability, names and policy coverage before
-provisioning. Do not reuse existing account names. Account and project have
-system-assigned identities; local/key authentication is disabled. No capability
-hosts, service connections, extra Storage, Key Vault, Search or Cosmos DB are
-enabled by the wrapper. The parent template grants the workflow identity
+provisioning. Account and project have system-assigned identities; local/key
+authentication is disabled. The wrapper never creates associated resources or
+explicit capability hosts; the parent wires agent services separately. The parent
+template grants the workflow identity
 account-scoped inference access when `assignRole=true`, as described in the
 role matrix above. Other users and applications need separate approval/grants.
 
 Outputs `foundryResourceId`, `foundryProjectResourceId`, `foundryEndpoint` and
 `foundryProjectEndpoint` expose non-secret IDs/URLs for subsequent integration.
 These outputs do not prove data-plane connectivity or authorize API tests.
+
+### Private standard agents
+
+`INFRA_ENABLE_FOUNDRY_AGENT_SERVICES` defaults to `true`. A fresh account is
+created with BYO-VNet network injection, independent of DNS mode. Injection
+automatically owns the account capability host; the template declares only the
+project capability host using API `2025-12-01`. It creates AAD project connections
+and the project identity's backing-resource roles. No agent code, agent
+definition, container registry or hosted-agent container is deployed.
+
+| Input | Default |
+| --- | --- |
+| `INFRA_CREATE_FOUNDRY_AGENT_SEARCH` | `true` |
+| `INFRA_CREATE_FOUNDRY_AGENT_STORAGE` | `true` |
+| `INFRA_CREATE_FOUNDRY_AGENT_COSMOS` | `true` |
+| `INFRA_FOUNDRY_AGENT_SEARCH_SKU` | `basic` |
+| `INFRA_FOUNDRY_AGENT_SEARCH_REPLICA_COUNT` / `INFRA_FOUNDRY_AGENT_SEARCH_PARTITION_COUNT` | `1` / `1` |
+| `INFRA_FOUNDRY_AGENT_COSMOS_SERVERLESS` | `true` |
+| `INFRA_FOUNDRY_AGENT_COSMOS_TOTAL_THROUGHPUT_LIMIT` | `5000` RU/s, used only for provisioned-throughput accounts |
+
+Name overrides are `INFRA_FOUNDRY_AGENT_SEARCH_NAME`,
+`INFRA_FOUNDRY_AGENT_STORAGE_NAME` and `INFRA_FOUNDRY_AGENT_COSMOS_NAME`.
+For each service, either create it or set its creation flag to false and
+supply the corresponding `INFRA_EXISTING_FOUNDRY_AGENT_<SEARCH|STORAGE|COSMOS>_RESOURCE_ID`.
+Conflicting/missing selections are rejected; name overrides apply only to
+created resources. Existing resources are not
+redeclared or made public; the application adds approved endpoints and project
+grants. Their private-access, authentication, SKU and capacity settings must
+already be compatible. Disabling agents suppresses all agent-only resources,
+endpoints, injection, subnet, connections and grants.
+
+Agent Storage is separate from invoice/runtime accounts. Project grants include
+Search Index Data Contributor and Search Service Contributor; Storage Blob Data
+Contributor and Storage Account Contributor for capability-host provisioning;
+and Cosmos DB Operator. After the project host provisions its stores, the
+template grants Storage Blob Data Owner on the agent container and Cosmos
+data contributor on `enterprise_memory`, covering classic and Responses runtime
+containers. Every grant honors `INFRA_ASSIGN_ROLE`; false requires externally
+provisioned permissions. No deployer or human roles are assigned automatically.
+These services add cost even without application traffic; Search is paid,
+Storage is consumption-based, and Cosmos pricing depends on the chosen mode.
+
+Foundry and the VNet must be in the same region. A new injected account is a
+prerequisite; adding injection to an existing inference-only account is not
+supported. Retire old infrastructure only through a separately approved manual
+procedure. Incremental deployments do not delete omitted standalone OpenAI
+resources or revoke old roles. Do not change naming overrides casually.
+
+For an existing delegated subnet, this explicit **read-only Azure check**
+detects incompatible accounts, delegation/size and planned/existing account region:
+
+```powershell
+node ./infra/check-foundry-network.cjs --subscription '<approved-subscription-id>' --resource-group '<approved-resource-group>' --account-name '<planned-foundry-name>' --agent-subnet-id '<approved-subnet-id>' --location '<approved-region>'
+```
+
+It does not deploy or check DNS, free IPs, model compatibility/quota, backing
+service permissions or platform egress. Those need approved preflight and private
+runtime checks. Fresh template-created networks are validated structurally
+offline; their live configuration must still be inspected after provisioning.
+See [Foundry private-network requirements](https://learn.microsoft.com/azure/foundry/agents/how-to/virtual-networks).
+
+`foundryAgentConfiguration` outputs the subnet, backing-resource IDs, project
+principal and project capability host. Successful provisioning is not proof of
+agent runtime, retrieval or inference.
 
 ### Content Understanding models and defaults
 
@@ -376,10 +487,10 @@ owner before provisioning. The deployment template does not verify live model
 availability or quota.
 
 Content Understanding resource-level defaults are a separate data-plane
-configuration; `azd provision` does not apply them. After provisioning and
+configuration, disabled by default during provision. After provisioning and
 reviewing the endpoint and model deployment outputs, run the helper from a
 network with private Foundry endpoint access. This optional helper requires
-PowerShell 7+ on all operating systems; it is not an azd hook:
+PowerShell 7+ on all operating systems:
 
 ```powershell
 pwsh -NoProfile -File ./infra/Set-ContentUnderstandingDefault.ps1 `
@@ -390,7 +501,9 @@ By default, the helper prints the planned mappings and sends no Azure request.
 Only after separate approval, run it with `-Apply` and confirm the PowerShell
 operation. It uses Azure CLI Microsoft Entra authentication (no API key) and
 requires the signed-in principal to have the necessary Content Understanding
-data-plane permission. The default mapping points
+data-plane defaults read/write permission. Runtime analysis uses the separate
+Cognitive Services Content Understanding Reader grant, which is not permission
+to configure defaults. The default mapping points
 `prebuilt-analyzer-completion` and `prebuilt-analyzer-completion-mini` to
 GPT-5.6-Luna, and `prebuilt-analyzer-embedding` to the embedding deployment.
 GPT-6.1-Sol is registered by model name for analyzers that explicitly select
@@ -398,10 +511,26 @@ it. Pass the matching model-name overrides to the helper if you override the
 Bicep model names. Deployment names are fixed in the template and helper and
 must remain aligned if either is changed.
 
-GPT-5.6-Luna and GPT-6.1-Sol require Content Understanding API
+To automate this step, explicitly enable the postprovision hook:
+
+```powershell
+azd env set INFRA_CONFIGURE_CONTENT_UNDERSTANDING_DEFAULTS true
+```
+
+Provision must then run on a privately connected runner with Azure CLI,
+PowerShell and defaults read/write permission. The hook uses the explicit azd
+target and the latest successful matching deployment's endpoint/model outputs.
+It checks private DNS, reads existing mappings, preserves unrelated entries,
+patches only changed owned entries and verifies readback. Disabled means no
+Azure calls. Enabled dependency, DNS, permissions or API failures fail the hook;
+they do not roll back successful infrastructure provisioning or open public
+access. After correcting the prerequisite, rerun the postprovision hook for the
+same explicitly selected environment. Analysis smoke tests remain separately
+approved operations, not part of provision.
+
+GPT-5.6-Luna and GPT-6.1-Sol use Content Understanding API
 `2026-06-01-preview`. Microsoft marks this API as public preview and not
-recommended for production workloads. The helper is deliberately separate from
-infrastructure provisioning; its preview API call, model deployment, endpoint
+recommended for production workloads. Its preview API call, model deployment, endpoint
 connectivity, permissions, and analyzer behavior have not been verified by the
 offline checks below.
 
@@ -411,7 +540,7 @@ Linux/macOS (Bash):
 
 ```bash
 az bicep build --file ./infra/main.bicep --stdout > /dev/null
-node --test ./infra/infrastructure.test.cjs ./infra/azd-hooks.test.cjs
+node --test ./infra/infrastructure.test.cjs ./infra/azd-hooks.test.cjs ./infra/content-understanding.test.cjs
 azd hooks run preprovision --environment dev --no-prompt
 ```
 
@@ -419,7 +548,7 @@ Windows (PowerShell):
 
 ```powershell
 az bicep build --file .\infra\main.bicep --stdout | Out-Null
-node --test ./infra/infrastructure.test.cjs ./infra/azd-hooks.test.cjs
+node --test ./infra/infrastructure.test.cjs ./infra/azd-hooks.test.cjs ./infra/content-understanding.test.cjs
 azd hooks run preprovision --environment dev --no-prompt
 ```
 
@@ -431,6 +560,9 @@ PowerShell is available; unavailable platforms are reported as skipped.
 Infrastructure tests compile with `--no-restore` after the initial build and
 check the hosting plan, private AI account, and restricted Foundry wrapper
 contracts in the generated ARM template.
+Private DNS mappings target Azure Public canonical zones; sovereign-cloud
+suffixes are not supported by this contract. Bicep reports URL-linter warnings
+for some of these intentional zone names.
 First Bicep compilation retrieves pinned
 public AVM dependencies from the registry; subsequent builds can use
 `az bicep build --file ./infra/main.bicep --no-restore --stdout`
@@ -454,7 +586,14 @@ azd provision --preview --environment dev --no-prompt
 - Preview contacts Azure and returns a what-if; it is not an offline check.
 - Review the target and proposed changes with resource, network, and DBA owners.
 - Confirm resource names, cost, region, permissions, address allocations and
-  policy-managed DNS/subnet associations.
+  the selected DNS mode and subnet/injection associations.
+- Confirm required resource-provider registrations, including `Microsoft.App`,
+  `Microsoft.Search` and `Microsoft.DocumentDB` for the private agent stack.
+- Validate the agent subnet's supported private/CGNAT range and reserved-range
+  exclusions, dedicated ownership, actual free IPs and peered-network overlap
+  against [Foundry networking limitations](https://learn.microsoft.com/azure/foundry/agents/how-to/virtual-networks#limitations).
+  Platform egress must permit the documented Microsoft Entra/managed-identity
+  dependencies; those flows are not made Private Link-only by this template.
 - Do not accept prompts to create or switch the resource group.
 
 ## 4. Provision

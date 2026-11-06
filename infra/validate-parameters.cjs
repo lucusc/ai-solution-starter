@@ -14,11 +14,13 @@ const resourceNameParameters = new Set([
   'logAnalyticsWorkspaceName',
   'applicationInsightsName',
   'documentIntelligenceName',
-  'openAiName',
   'foundryName',
   'foundryProjectName',
   'sqlServerName',
   'sqlDatabaseName',
+  'foundryAgentSearchName',
+  'foundryAgentStorageName',
+  'foundryAgentCosmosName',
 ]);
 
 const requiredStrings = [
@@ -27,12 +29,6 @@ const requiredStrings = [
   'tenantId',
   'location',
   'documentIntelligenceModelId',
-  'openAiExtractionDeploymentName',
-  'openAiExtractionModelName',
-  'openAiExtractionModelVersion',
-  'openAiReasoningDeploymentName',
-  'openAiReasoningModelName',
-  'openAiReasoningModelVersion',
   'sqlAdminName',
   'sqlAdminObjectId',
 ];
@@ -96,6 +92,23 @@ const allowedParameters = new Set([
   'webIntegrationSubnetId',
   'logicIntegrationSubnetId',
   'privateEndpointSubnetId',
+  'privateDnsMode',
+  'existingPrivateDnsZoneIds',
+  'enableFoundryAgentServices',
+  'agentSubnetId',
+  'agentSubnetPrefix',
+  'createFoundryAgentSearch',
+  'createFoundryAgentStorage',
+  'createFoundryAgentCosmos',
+  'existingFoundryAgentSearchResourceId',
+  'existingFoundryAgentStorageResourceId',
+  'existingFoundryAgentCosmosResourceId',
+  'foundryAgentSearchSku',
+  'foundryAgentSearchReplicaCount',
+  'foundryAgentSearchPartitionCount',
+  'foundryAgentCosmosServerless',
+  'foundryAgentCosmosTotalThroughputLimit',
+  'configureContentUnderstandingDefaults',
   ...resourceNameParameters,
   ...Object.keys(networkDefaults),
   'workloadId',
@@ -108,8 +121,6 @@ const allowedParameters = new Set([
   'storageSkuName',
   'cognitiveServicesSkuName',
   'nodeRuntimeStack',
-  'openAiDeploymentSkuName',
-  'openAiDeploymentCapacity',
   'contentUnderstandingDefaultModelName',
   'contentUnderstandingDefaultModelVersion',
   'contentUnderstandingAlternateModelName',
@@ -119,7 +130,6 @@ const allowedParameters = new Set([
   'foundryModelDeploymentSkuName',
   'foundryModelDeploymentCapacity',
   'documentIntelligenceLocation',
-  'openAiLocation',
   'foundryLocation',
   'sqlDatabaseSkuName',
   'sqlAdminPrincipalType',
@@ -129,6 +139,134 @@ const allowedParameters = new Set([
   'sqlBackupRetentionDays',
   'sqlDatabaseCollation',
 ]);
+
+const booleanParameters = new Set([
+  'assignRole', 'enableFoundryAgentServices', 'createFoundryAgentSearch',
+  'createFoundryAgentStorage', 'createFoundryAgentCosmos', 'foundryAgentCosmosServerless',
+  'configureContentUnderstandingDefaults',
+]);
+const basePrivateDnsZoneNames = [
+  'privatelink.azurewebsites.net', 'privatelink.blob.core.windows.net',
+  'privatelink.file.core.windows.net', 'privatelink.queue.core.windows.net',
+  'privatelink.table.core.windows.net', 'privatelink.vaultcore.azure.net',
+  'privatelink.database.windows.net', 'privatelink.cognitiveservices.azure.com',
+  'privatelink.openai.azure.com', 'privatelink.services.ai.azure.com',
+  'privatelink.monitor.azure.com', 'privatelink.oms.opinsights.azure.com',
+  'privatelink.ods.opinsights.azure.com', 'privatelink.agentsvc.azure-automation.net',
+];
+
+function enabled(parameters, name, defaultValue = true) {
+  return Object.hasOwn(parameters, name) ? getValue(parameters, name) : defaultValue;
+}
+
+function requiredPrivateDnsZoneNames(parameters) {
+  return [...basePrivateDnsZoneNames, ...(enabled(parameters, 'enableFoundryAgentServices')
+    ? ['privatelink.search.windows.net', 'privatelink.documents.azure.com'] : [])];
+}
+
+function validatePrivateDns(parameters) {
+  const mode = optionalText(parameters, 'privateDnsMode') ?? 'policy';
+  if (!['policy', 'existing', 'create'].includes(mode)) {
+    throw new Error('privateDnsMode must be policy, existing, or create.');
+  }
+  const zoneIds = parameters.existingPrivateDnsZoneIds?.value ?? {};
+  if (!zoneIds || typeof zoneIds !== 'object' || Array.isArray(zoneIds)
+    || Object.values(zoneIds).some((id) => typeof id !== 'string')) {
+    throw new Error('existingPrivateDnsZoneIds must be an object mapping zone names to resource IDs.');
+  }
+  if (mode !== 'existing' && Object.keys(zoneIds).length) {
+    throw new Error('existingPrivateDnsZoneIds is only accepted with privateDnsMode=existing.');
+  }
+  if (mode === 'create' && parameters.existingVirtualNetworkResourceId) {
+    throw new Error('privateDnsMode=create requires a template-created VNet.');
+  }
+  if (mode !== 'existing') {
+    return;
+  }
+  const requiredZones = requiredPrivateDnsZoneNames(parameters);
+  const zoneIdPattern = /^\/subscriptions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/privateDnsZones\/([^/]+)$/i;
+  for (const name of requiredZones) {
+    if (!Object.hasOwn(zoneIds, name)) {
+      throw new Error(`Missing existing private DNS zone: ${name}`);
+    }
+  }
+  for (const [name, id] of Object.entries(zoneIds)) {
+    const match = id.match(zoneIdPattern);
+    if (!requiredZones.includes(name) || !match || match[1].toLowerCase() !== name) {
+      throw new Error(`Existing private DNS zone name/resource ID is invalid: ${name}`);
+    }
+  }
+  if (new Set(Object.values(zoneIds).map((id) => id.toLowerCase())).size !== Object.keys(zoneIds).length) {
+    throw new Error('Existing private DNS zone resource IDs must be unique.');
+  }
+}
+
+function validateAgentServices(parameters) {
+  const agentsEnabled = enabled(parameters, 'enableFoundryAgentServices');
+  for (const [suffix, provider] of [
+    ['Search', 'Microsoft.Search/searchServices'],
+    ['Storage', 'Microsoft.Storage/storageAccounts'],
+    ['Cosmos', 'Microsoft.DocumentDB/databaseAccounts'],
+  ]) {
+    const existingName = `existingFoundryAgent${suffix}ResourceId`;
+    const id = optionalText(parameters, existingName);
+    if (!agentsEnabled) {
+      if (id) {
+        throw new Error(`${existingName} is not accepted when Foundry agents are disabled.`);
+      }
+      continue;
+    }
+    const create = enabled(parameters, `createFoundryAgent${suffix}`);
+    if (create === Boolean(id)) {
+      throw new Error(`Choose creation or an existing resource ID for Foundry agent ${suffix}.`);
+    }
+    if (id) {
+      if (parameters[`foundryAgent${suffix}Name`]) {
+        throw new Error(`Foundry agent ${suffix} name overrides are only accepted for created resources.`);
+      }
+      const prefixPattern = /^\/subscriptions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/resourceGroups\/[^/]+\/providers\/([^/]+\/[^/]+)\/[^/]+$/i;
+      const match = id.match(prefixPattern);
+      if (!match || match[1].toLowerCase() !== provider.toLowerCase()) {
+        throw new Error(`Invalid existing resource ID: ${existingName}`);
+      }
+    }
+  }
+  for (const [name, pattern] of [
+    ['foundryAgentSearchName', /^[a-z0-9][a-z0-9-]{0,58}[a-z0-9]$/],
+    ['foundryAgentStorageName', /^[a-z0-9]{3,24}$/],
+    ['foundryAgentCosmosName', /^[a-z0-9][a-z0-9-]{1,42}[a-z0-9]$/],
+  ]) {
+    const value = optionalText(parameters, name);
+    if (value && (!pattern.test(value) || value.includes('--'))) {
+      throw new Error(`Invalid Foundry agent resource name: ${name}`);
+    }
+  }
+  const agentStorage = optionalText(parameters, 'foundryAgentStorageName');
+  if (agentStorage && ['runtimeStorageName', 'invoiceStorageName']
+    .some((name) => optionalText(parameters, name) === agentStorage)) {
+    throw new Error('Foundry agent storage must be separate from runtime and invoice storage.');
+  }
+  const searchSku = optionalText(parameters, 'foundryAgentSearchSku') ?? 'basic';
+  if (!['basic', 'standard', 'standard2', 'standard3'].includes(searchSku)) {
+    throw new Error('foundryAgentSearchSku must support Private Link: basic, standard, standard2, or standard3.');
+  }
+  for (const name of ['foundryAgentSearchReplicaCount', 'foundryAgentSearchPartitionCount']) {
+    const value = parameters[name]?.value ?? 1;
+    if (!Number.isSafeInteger(value) || value < 1 || value > 12
+      || (name === 'foundryAgentSearchPartitionCount' && ![1, 2, 3, 4, 6, 12].includes(value))
+      || (searchSku === 'basic' && value > 3)) {
+      throw new Error(`Invalid Search sizing for ${searchSku}: ${name}`);
+    }
+  }
+  const throughputLimit = parameters.foundryAgentCosmosTotalThroughputLimit?.value ?? 5000;
+  if (!Number.isSafeInteger(throughputLimit) || throughputLimit < 5000) {
+    throw new Error('foundryAgentCosmosTotalThroughputLimit must be an integer of at least 5000 for the agent stores.');
+  }
+  if (agentsEnabled && parameters.foundryLocation
+    && requireText(parameters, 'foundryLocation') !== requireText(parameters, 'location')) {
+    throw new Error('Private Foundry agents and the application VNet must be in the same region.');
+  }
+}
 
 function getValue(parameters, name) {
   const entry = parameters[name];
@@ -168,15 +306,46 @@ function parseNetworkPrefix(value, name) {
   return { start, end: start + size - 1 };
 }
 
+const agentAddressRanges = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10']
+  .map((prefix) => parseNetworkPrefix(prefix, 'agent private range'));
+const agentReservedRanges = ['172.30.0.0/16', '172.31.0.0/16', '100.100.0.0/17', '100.100.192.0/19', '100.100.224.0/19']
+  .map((prefix) => parseNetworkPrefix(prefix, 'agent reserved range'));
+
+function validateAgentSubnetPrefix(prefix) {
+  const subnet = parseNetworkPrefix(prefix, 'agent subnet');
+  if (!agentAddressRanges.some((range) => subnet.start >= range.start && subnet.end <= range.end)
+    || agentReservedRanges.some((range) => subnet.start <= range.end && range.start <= subnet.end)) {
+    throw new Error('Foundry agent subnet must use a supported private IPv4 range without reserved overlaps.');
+  }
+  return subnet;
+}
+
+function validateAgentSubnetName(id) {
+  if (Buffer.byteLength(id.slice(id.lastIndexOf('/') + 1), 'utf8') > 63) {
+    throw new Error('Foundry agent subnet name must not exceed 63 UTF-8 bytes.');
+  }
+}
+
 function validateNetwork(parameters) {
   const ranges = Object.fromEntries(Object.entries(networkDefaults).map(([name, defaultValue]) => [
     name, parseNetworkPrefix(Object.hasOwn(parameters, name) ? getValue(parameters, name) : defaultValue, name),
   ]));
+  if (enabled(parameters, 'enableFoundryAgentServices')) {
+    ranges.agentSubnetPrefix = validateAgentSubnetPrefix(parameters.agentSubnetPrefix?.value ?? '10.0.4.0/24');
+    if (ranges.agentSubnetPrefix.end - ranges.agentSubnetPrefix.start + 1 < 32) {
+      throw new Error('The Foundry agent subnet must be /27 or larger.');
+    }
+  }
   const privateEndpointRange = ranges.privateEndpointSubnetPrefix;
-  if (privateEndpointRange.end - privateEndpointRange.start + 1 < 18) {
-    throw new Error('privateEndpointSubnetPrefix must provide at least 13 usable addresses after Azure reservations.');
+  // AMPLS and Foundry use multiple IP configurations; endpoint count is not an IP budget.
+  if (privateEndpointRange.end - privateEndpointRange.start + 1 < 64) {
+    throw new Error('privateEndpointSubnetPrefix must be /26 or larger for multi-IP private endpoints and headroom.');
   }
   const vnet = ranges.virtualNetworkAddressPrefix;
+  if (enabled(parameters, 'enableFoundryAgentServices')
+    && agentReservedRanges.some((range) => vnet.start <= range.end && range.start <= vnet.end)) {
+    throw new Error('The agent VNet must not overlap Foundry reserved address ranges.');
+  }
   const privateRanges = [
     [0x0a000000, 0x0affffff],
     [0xac100000, 0xac1fffff],
@@ -207,6 +376,9 @@ function validateNetworkSelection(parameters) {
   ];
   const providedIds = networkIds.filter((name) => Object.hasOwn(parameters, name));
   if (providedIds.length === 0) {
+    if (parameters.agentSubnetId) {
+      throw new Error('agentSubnetId is only accepted with an existing VNet.');
+    }
     validateNetwork(parameters);
     return;
   }
@@ -215,6 +387,13 @@ function validateNetworkSelection(parameters) {
   }
 
   const [vnetId, ...subnetIds] = networkIds.map((name) => requireText(parameters, name));
+  if (enabled(parameters, 'enableFoundryAgentServices')) {
+    const id = requireText(parameters, 'agentSubnetId');
+    validateAgentSubnetName(id);
+    subnetIds.push(id);
+  } else if (parameters.agentSubnetId) {
+    throw new Error('agentSubnetId is not accepted when Foundry agents are disabled.');
+  }
   const networkResourceIdPattern = /^\/subscriptions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/resourceGroups\/[^/]+\/providers\/Microsoft\.Network\/virtualNetworks\/[^/]+$/i;
   if (!networkResourceIdPattern.test(vnetId)) {
     throw new Error('existingVirtualNetworkResourceId must be a full Azure virtual network resource ID.');
@@ -224,7 +403,10 @@ function validateNetworkSelection(parameters) {
   for (const [index, subnetId] of subnetIds.entries()) {
     if (!subnetResourceIdPattern.test(subnetId)
       || !subnetId.toLowerCase().startsWith(vnetIdPrefix.toLowerCase())) {
-      throw new Error(`${networkIds[index + 1]} must be a full subnet resource ID belonging to existingVirtualNetworkResourceId.`);
+      throw new Error(`${networkIds[index + 1] ?? 'agentSubnetId'} must be a full subnet resource ID belonging to existingVirtualNetworkResourceId.`);
+    }
+    if (new Set(subnetIds.map((id) => id.toLowerCase())).size !== subnetIds.length) {
+      throw new Error('Integration, endpoint and agent subnets must be distinct.');
     }
   }
 }
@@ -241,8 +423,10 @@ function validateParameters(document, target) {
     }
   }
 
-  if (Object.hasOwn(parameters, 'assignRole') && typeof getValue(parameters, 'assignRole') !== 'boolean') {
-    throw new Error('assignRole must be a boolean.');
+  for (const name of booleanParameters) {
+    if (Object.hasOwn(parameters, name) && typeof getValue(parameters, name) !== 'boolean') {
+      throw new Error(`${name} must be a boolean.`);
+    }
   }
 
   if (Object.hasOwn(parameters, 'workloadId')) {
@@ -293,6 +477,8 @@ function validateParameters(document, target) {
     throw new Error('Virtual network name must be 2-64 characters with valid Azure naming characters.');
   }
   validateNetworkSelection(parameters);
+  validatePrivateDns(parameters);
+  validateAgentServices(parameters);
 
   const webAppName = optionalText(parameters, 'webAppName');
   const logicAppName = optionalText(parameters, 'logicAppName');
@@ -301,7 +487,7 @@ function validateParameters(document, target) {
       throw new Error(`App Service site name is invalid: ${name}`);
     }
   }
-  for (const name of ['documentIntelligenceName', 'openAiName', 'foundryName']) {
+  for (const name of ['documentIntelligenceName', 'foundryName']) {
     if (!Object.hasOwn(parameters, name)) {
       continue;
     }
@@ -313,17 +499,17 @@ function validateParameters(document, target) {
       throw new Error(`An existing development AI resource is protected: ${name}`);
     }
   }
-  const aiNames = ['documentIntelligenceName', 'openAiName', 'foundryName']
+  const aiNames = ['documentIntelligenceName', 'foundryName']
     .map((name) => optionalText(parameters, name)?.toLowerCase())
     .filter((name) => name !== undefined);
   if (new Set(aiNames).size !== aiNames.length) {
-    throw new Error('Document Intelligence, OpenAI, and Foundry must use distinct account names.');
+    throw new Error('Document Intelligence and Foundry must use distinct account names.');
   }
   const foundryProjectName = optionalText(parameters, 'foundryProjectName');
   if (foundryProjectName !== undefined && !/^[a-z0-9][a-z0-9_-]{0,62}[a-z0-9]$/i.test(foundryProjectName)) {
     throw new Error('Foundry project name must be 2-64 letters, digits, internal hyphens or underscores.');
   }
-  for (const name of ['documentIntelligenceLocation', 'openAiLocation', 'foundryLocation']) {
+  for (const name of ['documentIntelligenceLocation', 'foundryLocation']) {
     if (Object.hasOwn(parameters, name) && !/^[a-z0-9]+$/.test(requireText(parameters, name))) {
       throw new Error(`AI location override must be an Azure region name: ${name}`);
     }
@@ -427,13 +613,6 @@ function validateParameters(document, target) {
     throw new Error('Workflow content share name must be 3-63 lowercase letters, digits, or internal hyphens.');
   }
 
-  if (requireText(parameters, 'openAiExtractionDeploymentName').toLowerCase()
-    === requireText(parameters, 'openAiReasoningDeploymentName').toLowerCase()
-    && (requireText(parameters, 'openAiExtractionModelName') !== requireText(parameters, 'openAiReasoningModelName')
-      || requireText(parameters, 'openAiExtractionModelVersion') !== requireText(parameters, 'openAiReasoningModelVersion'))) {
-    throw new Error('A shared OpenAI extraction/reasoning deployment must use one model name and version.');
-  }
-
   if (Object.hasOwn(parameters, 'invoiceContainerNames')) {
     const containers = getValue(parameters, 'invoiceContainerNames');
     if (!Array.isArray(containers) || containers.length === 0) {
@@ -502,4 +681,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { allowedParameters, requiredParameters, resourceNameParameters, validateParameters };
+module.exports = { allowedParameters, requiredParameters, resourceNameParameters, booleanParameters, requiredPrivateDnsZoneNames, validateAgentSubnetPrefix, validateAgentSubnetName, validateParameters };

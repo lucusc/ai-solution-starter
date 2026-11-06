@@ -88,7 +88,7 @@ module foundryAccount 'br/public:avm/res/cognitive-services/account:0.14.2' = {
       defaultAction: 'Deny'
     }
     // NOTE: When supplying an agent subnet, the AI Foundry Account will automatically create a capability host for the agent service.
-    networkInjections: privateNetworkingEnabled && !empty(agentSubnetResourceId)
+    networkInjections: !empty(agentSubnetResourceId)
       ? {
           scenario: 'agent'
           subnetResourceId: agentSubnetResourceId!

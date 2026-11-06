@@ -50,10 +50,13 @@ validate_application() {
 }
 
 validate_infrastructure() {
-  python3 "$repo_root/scripts/validate_ai_service_config.py"
   az bicep build --file "$repo_root/infra/modules/ai/foundry.bicep" --stdout >/dev/null
   az bicep build --file "$repo_root/infra/modules/ai/document-intelligence.bicep" --stdout >/dev/null
   az bicep build --file "$repo_root/infra/main.bicep" --stdout >/dev/null
+  node --test \
+    "$repo_root/infra/infrastructure.test.cjs" \
+    "$repo_root/infra/azd-hooks.test.cjs" \
+    "$repo_root/infra/content-understanding.test.cjs"
   "$repo_root/scripts/verify_bicep_baseline.sh"
   bash -n "$repo_root"/scripts/*.sh
 }

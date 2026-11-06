@@ -1,11 +1,13 @@
 const { parameters: mappings } = require('./main.parameters.json');
-const { requiredParameters, validateParameters } = require('./validate-parameters.cjs');
+const { requiredParameters, booleanParameters, validateParameters } = require('./validate-parameters.cjs');
 
 const integerParameters = new Set([
   'keyVaultSoftDeleteRetentionDays',
   'storageSoftDeleteRetentionDays',
   'logRetentionDays',
-  'openAiDeploymentCapacity',
+  'foundryAgentSearchReplicaCount',
+  'foundryAgentSearchPartitionCount',
+  'foundryAgentCosmosTotalThroughputLimit',
   'foundryModelDeploymentCapacity',
   'sqlDatabaseMaxSizeBytes',
   'sqlBackupRetentionDays',
@@ -27,9 +29,10 @@ function listAzdInputs() {
         variable: variableName(value),
         parameter: child ? `${name}.${child}` : name,
         required: requiredParameters.has(name),
-        type: name === 'assignRole' ? 'boolean'
+        type: booleanParameters.has(name) ? 'boolean'
           : integerParameters.has(name) ? 'integer'
-          : name === 'invoiceContainerNames' ? 'array' : 'string',
+          : name === 'invoiceContainerNames' ? 'array'
+          : name === 'existingPrivateDnsZoneIds' ? 'object' : 'string',
       });
     }
   }
@@ -66,13 +69,14 @@ function validateAzdEnvironment(environment) {
     if (value === undefined) {
       continue;
     }
-    if (name === 'assignRole' || name === 'invoiceContainerNames' || integerParameters.has(name)) {
+    if (booleanParameters.has(name) || name === 'invoiceContainerNames'
+      || name === 'existingPrivateDnsZoneIds' || integerParameters.has(name)) {
       try {
         value = JSON.parse(value);
       } catch {
         throw new Error(`Environment variable must contain valid JSON: ${variableName(mapping.value)}`);
       }
-      if (name === 'assignRole' && typeof value !== 'boolean') {
+      if (booleanParameters.has(name) && typeof value !== 'boolean') {
         throw new Error(`Environment variable must be a boolean: ${variableName(mapping.value)}`);
       }
       if (integerParameters.has(name) && !Number.isSafeInteger(value)) {

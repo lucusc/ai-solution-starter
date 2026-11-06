@@ -32,6 +32,15 @@ hooks:
       run: |
         printf '%s\n' 'Application content deployment is not supported by this infrastructure-only project. See infra/README.md.' >&2
         exit 1
+  postprovision:
+    windows:
+      shell: pwsh
+      run: node ./infra/configure-content-understanding.cjs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      dir: .
+    posix:
+      shell: sh
+      run: node ./infra/configure-content-understanding.cjs
+      dir: .
   predown:
     windows:
       shell: pwsh

@@ -32,6 +32,8 @@ param includeAssociatedResources bool = false
 
 @description('Optional. The Resource ID of the subnet to establish Private Endpoint(s). If provided, private endpoints will be created for the AI Foundry account and associated resources when creating those resource. Each resource will also require supplied private DNS zone resource ID(s) to establish those private endpoints.')
 param privateEndpointSubnetResourceId string?
+@description('Optional. Agent injection subnet, independent of private DNS ownership.')
+param agentSubnetResourceId string?
 
 @description('Optional. Custom configuration for the AI Foundry.')
 param aiFoundryConfiguration foundryConfigurationType?
@@ -92,7 +94,7 @@ module foundryAccount 'modules/account.bicep' = {
     allowProjectManagement: aiFoundryConfiguration.?allowProjectManagement ?? true
     aiModelDeployments: aiModelDeployments
     privateEndpointSubnetResourceId: privateEndpointSubnetResourceId
-    agentSubnetResourceId: aiFoundryConfiguration.?networking.?agentServiceSubnetResourceId
+    agentSubnetResourceId: agentSubnetResourceId ?? aiFoundryConfiguration.?networking.?agentServiceSubnetResourceId
     privateDnsZoneResourceIds: !empty(privateEndpointSubnetResourceId) && !empty(aiFoundryConfiguration.?networking)
       ? [
           aiFoundryConfiguration!.networking!.cognitiveServicesPrivateDnsZoneResourceId!
